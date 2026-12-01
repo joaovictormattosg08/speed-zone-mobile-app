@@ -1,4 +1,4 @@
-import { setupNotifications, syncNotifications, readNotifications } from './notifications.mjs';
+import { setupNotifications, syncNotifications, readNotifications, registerPushDevice, unregisterPushDevice, sendPush } from './notifications.mjs';
 import { couponMetrics, setupCoupons, listCoupons, saveCoupon, customerCoupons } from './coupons.mjs';
 import { setupUsers, listUsers, createUser, updateUser, userLogs, canSupport, restricted } from './users.mjs';
 import { listProducts, saveProduct, setupProducts } from './products.mjs';
@@ -111,6 +111,19 @@ export function createApi({ database = resolve('server/data/speedzone.sqlite') }
       if (restricted(db,row.id)) fail('Conta indisponível. Entre novamente.',401);
       if (path === '/notifications/sync' && req.method === 'POST') return send({ notifications: syncNotifications(db, row.id, body.favorites, body.deviceId) });
       if (path === '/notifications/read' && req.method === 'POST') { readNotifications(db, row.id, body.id); return send({ ok: true }); }
+      if (path === '/notifications/push/register' && req.method === 'POST') { registerPushDevice(db, row.id, body.deviceId, body.pushToken); return send({ ok: true }); }
+      if (path === '/notifications/push/unregister' && req.method === 'POST') { unregisterPushDevice(db, row.id, body.deviceId); return send({ ok: true }); }
+      if (path === '/notifications/push/test' && req.method === 'POST') {
+        const deviceId = body.deviceId;
+        if (typeof deviceId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(deviceId)) fail('Aparelho inválido.', 400);
+        const limitKey = `push-test:${row.id}:${deviceId}`;
+        if (attempts.get(limitKey) > Date.now()) fail('Aguarde um minuto antes de testar novamente.', 429);
+        attempts.set(limitKey, Date.now() + 60000);
+        const result = await sendPush(db, row.id, 'Teste de notificação SpeedZone', 'TESTE', deviceId);
+        if (!result.registered) fail('Nenhum token push cadastrado neste aparelho.', 404);
+        if (!result.accepted) fail(`O Expo rejeitou o envio: ${result.errorCode}. Informe esse código para verificar a configuração; não gere outro APK ainda.`, 502);
+        return send({ ok: true });
+      }
       if (path === '/coupons' && req.method === 'GET') return send({ coupons:customerCoupons(db,row.id) });
       if (path?.startsWith('/admin')) {
         const supportRoute = path === '/admin/support' || path.startsWith('/admin/support/');
@@ -135,7 +148,15 @@ export function createApi({ database = resolve('server/data/speedzone.sqlite') }
         if (path === '/admin/overview' && req.method === 'GET') return send(adminOverview(db));
         if (path === '/admin/orders' && req.method === 'GET') return send({ orders: listAdminOrders(db) });
         const orderId = path.match(/^\/admin\/orders\/(SZ-[A-F0-9]{8})$/)?.[1];
-        if (orderId && req.method === 'PATCH') return send({ order: changeOrderStatus(db, row.id, orderId, body) });
+        if (orderId && req.method === 'PATCH') {
+          const before = db.prepare('SELECT user_id, payload FROM orders WHERE id = ?').get(orderId);
+          const order = changeOrderStatus(db, row.id, orderId, body);
+          if (before && JSON.parse(before.payload).status !== order.status) {
+            const labels = { pending: 'pendente', confirmed: 'confirmado', processing: 'em preparação', transit: 'enviado', delivered: 'entregue', cancelled: 'cancelado' };
+            void sendPush(db, before.user_id, `Pedido #${orderId} ${labels[order.status] || order.status}`, orderId).catch(error => console.error('Falha ao enviar push de pedido:', error.message));
+          }
+          return send({ order });
+        }
         fail('Rota administrativa não encontrada.', 404);
       }
       if (path === '/support/tickets' && req.method === 'GET') return send({ tickets: listTickets(db, row.id) });

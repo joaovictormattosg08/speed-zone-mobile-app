@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 export function setupNotifications(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL, target TEXT NOT NULL, created_at TEXT NOT NULL, read INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, created_at);
+    CREATE TABLE IF NOT EXISTS push_devices (device_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), token TEXT NOT NULL UNIQUE, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS push_devices_user ON push_devices(user_id);
     CREATE TABLE IF NOT EXISTS stock_watches (user_id TEXT NOT NULL REFERENCES users(id), product_id TEXT NOT NULL, PRIMARY KEY(user_id, product_id));`);
   if (!db.prepare('PRAGMA table_info(stock_watches)').all().some(column => column.name === 'device_id')) {
     db.exec(`BEGIN IMMEDIATE;
@@ -12,6 +14,38 @@ export function setupNotifications(db) {
       DROP TABLE stock_watches_legacy;
       COMMIT;`);
   }
+}
+export function registerPushDevice(db, userId, deviceId, token) {
+  if (typeof deviceId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(deviceId)) throw Object.assign(new Error('Aparelho inválido.'), { status: 400 });
+  if (typeof token !== 'string' || !/^ExponentPushToken\[[\w-]+\]$|^ExpoPushToken\[[\w-]+\]$/.test(token)) throw Object.assign(new Error('Token push inválido.'), { status: 400 });
+  db.prepare('DELETE FROM push_devices WHERE token = ? OR device_id = ?').run(token, deviceId);
+  db.prepare('INSERT INTO push_devices VALUES (?, ?, ?, ?)').run(deviceId, userId, token, new Date().toISOString());
+}
+export function unregisterPushDevice(db, userId, deviceId) {
+  db.prepare('DELETE FROM push_devices WHERE user_id = ? AND device_id = ?').run(userId, deviceId);
+}
+export async function sendPush(db, userId, title, orderId, deviceId) {
+  const devices = deviceId
+    ? db.prepare('SELECT token FROM push_devices WHERE user_id = ? AND device_id = ?').all(userId, deviceId)
+    : db.prepare('SELECT token FROM push_devices WHERE user_id = ?').all(userId);
+  if (!devices.length) return { registered: 0, accepted: 0 };
+  const messages = devices.map(({ token }) => ({ to: token, title, body: `Acompanhe seu pedido #${orderId} no SpeedZone.`, sound: 'default', channelId: 'orders', data: { orderId } }));
+  const response = await fetch('https://exp.host/--/api/v2/push/send', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(messages), signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error(`Expo Push respondeu HTTP ${response.status}`);
+  const payload = await response.json();
+  const tickets = Array.isArray(payload.data) ? payload.data : [payload.data];
+  let accepted = 0;
+  let errorCode = 'UnknownError';
+  for (const [index, ticket] of tickets.entries()) {
+    if (ticket?.status === 'ok') accepted++;
+    else {
+      const code = ticket?.details?.error || payload.errors?.[0]?.code;
+      errorCode = typeof code === 'string' && /^[A-Za-z0-9_]{1,80}$/.test(code) ? code : 'UnknownError';
+      if (ticket?.details?.error === 'DeviceNotRegistered') db.prepare('DELETE FROM push_devices WHERE token = ?').run(devices[index].token);
+      console.error('Push rejeitado:', ticket?.details?.error || ticket?.message || 'erro desconhecido');
+    }
+  }
+  return { registered: devices.length, accepted, errorCode: accepted ? null : errorCode };
 }
 const insert = (db, id, user, title, target, at) => db.prepare('INSERT OR IGNORE INTO notifications (id, user_id, title, target, created_at) VALUES (?, ?, ?, ?, ?)').run(id, user, title, target, at);
 

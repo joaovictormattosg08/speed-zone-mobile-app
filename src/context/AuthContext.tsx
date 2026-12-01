@@ -15,11 +15,12 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 export type PilotCar = { id: string; model: string; engine: string; year: string; color: string; power: string; exhaust: string };
+type PushAuth = { registerPush: (pushToken: string) => Promise<void>; testPush: () => Promise<void>; unregisterPush: () => Promise<void> };
 export type Pilot = { canSupport?: boolean; isAdmin?: boolean; deliveryAddress?: DeliveryAddress; id: string; name: string; surname: string; email: string; phone: string; photo: string | null; cars: PilotCar[]; activeCarId: string | null; address: string };
 type Credentials = { email: string; password: string; remember: boolean; name?: string; surname?: string };
 type CouponDashboard = { coupons: Promotion[]; metrics: { savings:number; used:number; average:number; growth:number|null } };
 type Auth = { syncNotifications: (favorites: string[]) => Promise<CustomerNotification[]>; readNotification: (id: string) => Promise<void>; couponDashboard: () => Promise<CouponDashboard>; listCoupons: () => Promise<CouponBenefit[]>; listAdminCoupons: () => Promise<Promotion[]>; saveCoupon: (code: string | null, body: PromotionDraft) => Promise<Promotion>; listUsers: () => Promise<ManagedUser[]>; saveUser: (id: string | null, body: UserDraft) => Promise<ManagedUser>; userLogs: (id: string) => Promise<UserLog[]>; listAdminTickets: () => Promise<SupportTicket[]>; getAdminTicket: (id: string) => Promise<SupportTicket>; respondTicket: (id: string, values: { text: string; status: 'open' | 'closed'; requestKey: string; expectedUpdatedAt: string }) => Promise<SupportTicket>; productRequest: (path: string, method?: string, body?: unknown) => Promise<{ products: InventoryProduct[]; product: InventoryProduct }>; listAdminOrders: () => Promise<AdminOrder[]>; changeOrderStatus: (id: string, status: OrderStatus, expectedStatus: OrderStatus) => Promise<Order>; getAdminOverview: () => Promise<AdminOverview>; getLoyalty: () => Promise<Loyalty>; redeemReward: (rewardId: string, requestKey: string) => Promise<LoyaltyCoupon>; listTickets: () => Promise<SupportTicket[]>; getTicket: (id: string) => Promise<SupportTicket>; createTicket: (draft: TicketDraft, requestKey: string) => Promise<SupportTicket>; updateTicket: (id: string, values: { text?: string; requestKey?: string; status?: 'open' | 'closed' }) => Promise<SupportTicket>; listOrders: () => Promise<Order[]>; placeOrder: (items: { id: string; quantity: number }[], coupon: string | null, requestKey: string, delivery: ShippingChoice, checkout?: CheckoutDetails) => Promise<Order>; user: Pilot | null; loading: boolean; startupError: string; retry: () => Promise<void>; authenticate: (mode: 'login' | 'register', values: Credentials) => Promise<void>; update: (values: Partial<Omit<Pilot, 'id'>>) => Promise<void>; logout: () => Promise<void> };
-const Context = createContext<Auth | null>(null);
+const Context = createContext<(Auth & PushAuth) | null>(null);
 const key = 'speedzone.session';
 const developmentHost = __DEV__ && Platform.OS !== 'web' && Constants.expoConfig?.hostUri;
 const api = (Platform.OS === 'android' ? process.env.EXPO_PUBLIC_ANDROID_API_URL : undefined)
@@ -47,6 +48,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     return data;
   }, []);
   const syncNotifications = useCallback(async (favorites: string[]): Promise<CustomerNotification[]> => (await request('/notifications/sync', 'POST', { favorites, deviceId: await notificationDevice() })).notifications, [request]);
+  const registerPush = useCallback(async (pushToken: string) => { await request('/notifications/push/register', 'POST', { pushToken, deviceId: await notificationDevice() }); }, [request]);
+  const testPush = useCallback(async () => { await request('/notifications/push/test', 'POST', { deviceId: await notificationDevice() }); }, [request]);
+  const unregisterPush = useCallback(async () => { await request('/notifications/push/unregister', 'POST', { deviceId: await notificationDevice() }); }, [request]);
   const readNotification = useCallback(async (id: string): Promise<void> => { await request('/notifications/read', 'POST', { id }); }, [request]);
   const restore = useCallback(async () => {
     try {
@@ -100,7 +104,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const getTicket = useCallback(async (id: string): Promise<SupportTicket> => (await request('/support/tickets/' + encodeURIComponent(id))).ticket, [request]);
   const createTicket = async (draft: TicketDraft, requestKey: string): Promise<SupportTicket> => (await request('/support/tickets', 'POST', { ...draft, requestKey })).ticket;
   const updateTicket = async (id: string, values: { text?: string; requestKey?: string; status?: 'open' | 'closed' }): Promise<SupportTicket> => (await request('/support/tickets/' + encodeURIComponent(id), 'PATCH', values)).ticket;
-  const logout = async () => { await request('/auth/logout', 'POST', {}); if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(key); token.current = null; setUser(null); };
-  return <Context.Provider value={{ syncNotifications, readNotification, couponDashboard, listCoupons, listAdminCoupons, saveCoupon, listUsers, saveUser, userLogs, listAdminTickets, getAdminTicket, respondTicket, productRequest: request, listAdminOrders, changeOrderStatus, getAdminOverview, getLoyalty, redeemReward, listTickets, getTicket, createTicket, updateTicket, listOrders, placeOrder, user, loading, startupError, retry, authenticate, update, logout }}>{children}</Context.Provider>;
+  const logout = async () => { try { await unregisterPush(); } catch {} await request('/auth/logout', 'POST', {}); if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(key); token.current = null; setUser(null); };
+  return <Context.Provider value={{ registerPush, testPush, unregisterPush, syncNotifications, readNotification, couponDashboard, listCoupons, listAdminCoupons, saveCoupon, listUsers, saveUser, userLogs, listAdminTickets, getAdminTicket, respondTicket, productRequest: request, listAdminOrders, changeOrderStatus, getAdminOverview, getLoyalty, redeemReward, listTickets, getTicket, createTicket, updateTicket, listOrders, placeOrder, user, loading, startupError, retry, authenticate, update, logout }}>{children}</Context.Provider>;
 }
 export function useAuth() { const context = useContext(Context); if (!context) throw new Error('AuthProvider is required'); return context; }

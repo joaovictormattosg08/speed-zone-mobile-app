@@ -6,6 +6,46 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createApi } from './index.mjs';
 
+test('push sends only to owner devices, preserves order target and removes invalid tokens', async t => {
+  const { setupNotifications, registerPushDevice, sendPush } = await import('./notifications.mjs');
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec("CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('a'), ('b');");
+    setupNotifications(db);
+    registerPushDevice(db, 'a', 'phone-a', 'ExponentPushToken[token-a]');
+    registerPushDevice(db, 'b', 'phone-b', 'ExponentPushToken[token-b]');
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      assert.equal(url, 'https://exp.host/--/api/v2/push/send');
+      const messages = JSON.parse(options.body);
+      assert.equal(messages.length, 1);
+      assert.equal(messages[0].to, 'ExponentPushToken[token-a]');
+      assert.equal(messages[0].channelId, 'orders');
+      assert.equal(messages[0].data.orderId, 'SZ-1234ABCD');
+      return { ok: true, json: async () => ({ data: [{ status: 'error', details: { error: 'DeviceNotRegistered' } }] }) };
+    });
+    assert.deepEqual(await sendPush(db, 'a', 'Pedido enviado', 'SZ-1234ABCD'), { registered: 1, accepted: 0, errorCode: 'DeviceNotRegistered' });
+    assert.equal(db.prepare('SELECT count(*) AS n FROM push_devices WHERE user_id = ?').get('a').n, 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM push_devices WHERE user_id = ?').get('b').n, 1);
+  } finally { db.close(); }
+});
+
+test('push devices are isolated by account and survive updates', async () => {
+  const { setupNotifications, registerPushDevice, unregisterPushDevice } = await import('./notifications.mjs');
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec("CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('a'), ('b');");
+    setupNotifications(db);
+    registerPushDevice(db, 'a', 'phone-a', 'ExponentPushToken[token-one]');
+    registerPushDevice(db, 'a', 'phone-b', 'ExponentPushToken[token-two]');
+    registerPushDevice(db, 'b', 'phone-a', 'ExponentPushToken[token-three]');
+    assert.deepEqual(db.prepare('SELECT token FROM push_devices WHERE user_id = ?').all('a').map(row => row.token), ['ExponentPushToken[token-two]']);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM push_devices WHERE user_id = ?').get('b').n, 1);
+    assert.throws(() => registerPushDevice(db, 'a', 'x', 'session-token'), { status: 400 });
+    unregisterPushDevice(db, 'a', 'phone-a');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM push_devices WHERE user_id = ?').get('b').n, 1);
+  } finally { db.close(); }
+});
+
 test('customer notices: authorization, offline updates, restock, read state and restart', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'speedzone-notifications-'));
   const database = join(directory, 'test.sqlite');

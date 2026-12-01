@@ -11,6 +11,7 @@
     },
     "android": {
       "package": "com.joaovictor.speedzone",
+      "googleServicesFile": "./google-services.json",
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/speedzone-foreground.png",
@@ -27,6 +28,7 @@
       "expo-font",
       "expo-system-ui",
       "expo-secure-store",
+      ["expo-notifications", { "color": "#00C853", "defaultChannel": "orders" }],
       [
         "expo-image-picker",
         {
